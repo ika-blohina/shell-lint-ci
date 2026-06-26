@@ -1,0 +1,5 @@
+{
+  "paths": ["bin", "lib", "tests"],
+  "exclude": ["tests/fixtures"],
+  "shellcheck_severity": "error"
+}
