@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Local shell lint pass: parser check first, shellcheck when available.
+set -u
+
+ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=lib/checks.sh
+. "$ROOT_DIR/lib/checks.sh"
+# shellcheck source=lib/report.sh
+. "$ROOT_DIR/lib/report.sh"
+
+usage() {
+  cat <<'USAGE'
+usage: bin/lint-shell [options] [paths...]
+
+options:
+  -c, --config FILE   json config file (default: config/lint.json)
+  -q, --quiet         suppress the per-file progress line
+  -h, --help          print this message
+
+exit codes:
+  0  no findings
+  1  findings reported
+  2  bad usage or unreadable config
+USAGE
+}
+
+main() {
+  local config="$ROOT_DIR/config/lint.json"
+  local quiet=0
+  local arg
+
+  while [ "$#" -gt 0 ]; do
+    arg=$1
+    case "$arg" in
+      -c|--config)
+        if [ "$#" -lt 2 ]; then
+          usage >&2
+          return 2
+        fi
+        config=$2
+        shift 2
+        ;;
+      -q|--quiet)
+        quiet=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        return 0
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        usage >&2
+        return 2
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+
+  local cli_paths=("$@")
+
+  if [ ! -f "$config" ]; then
+    printf 'lint-shell: cannot read config %s\n' "$config" >&2
+    return 2
+  fi
+
+  local paths=()
+  local excludes=()
+  local item
+
+  while IFS= read -r item; do
+    if [ -n "$item" ]; then
+      paths+=("$item")
+    fi
+  done < <(json_array "$config" paths)
+
+  while IFS= read -r item; do
+    if [ -n "$item" ]; then
+      excludes+=("$item")
+    fi
+  done < <(json_array "$config" exclude)
+
+  if [ "${#cli_paths[@]}" -gt 0 ]; then
+    paths=("${cli_paths[@]}")
+  elif [ "${#paths[@]}" -eq 0 ]; then
+    paths=(".")
+  fi
+
+  local severity
+  severity=$(json_string "$config" shellcheck_severity)
+  if [ -z "$severity" ]; then
+    severity=error
+  fi
+
+  report_init
+
+  local files=()
+  while IFS= read -r item; do
+    if [ -n "$item" ]; then
+      files+=("$item")
+    fi
+  done < <(collect_scripts "$ROOT_DIR" "${paths[@]}" | filter_excludes "${excludes[@]+\"${excludes[@]}\"}")
+
+  if [ "${#files[@]}" -eq 0 ]; then
+    printf 'lint-shell: no shell files matched\n' >&2
+    return 0
+  fi
+
+  local file output
+  for file in "${files[@]}"; do
+    if [ "$quiet" -eq 0 ]; then
+      printf 'check %s\n' "${file#"$ROOT_DIR"/}"
+    fi
+    if ! output=$(syntax_check "$file" 2>&1); then
+      report_add "${file#"$ROOT_DIR"/}" "syntax: ${output//$'\n'/ }"
+      continue
+    fi
+    if shellcheck_available; then
+      if ! output=$(run_shellcheck "$file" "$severity" 2>&1); then
+        report_add "${file#"$ROOT_DIR"/}" "shellcheck: ${output//$'\n'/ }"
+      fi
+    fi
+  done
+
+  report_summary "$quiet"
+}
+
+main "$@"
